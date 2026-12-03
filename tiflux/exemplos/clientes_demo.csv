@@ -1,0 +1,6 @@
+tiflux_client_id,cliente,nome_tiflux,razao_social,cnpj,ativo
+9001,EMPRESA DEMO,Empresa Demo,Empresa Demo Servicos de TI Ltda,00.000.000/0000-00,true
+9002,ACME CONTABILIDADE,Acme,Acme Contabilidade Ltda,11.111.111/0001-11,true
+9003,ACME LOGISTICA,Acme Log,Acme Logistica e Transportes S.A.,22.222.222/0001-22,true
+9004,CLINICA BOA SAUDE,Boa Saude,Clinica Boa Saude Eireli,33.333.333/0001-33,true
+9005,ESCRITORIO SILVA ADVOGADOS,Silva Adv,Silva e Associados Advogados,44.444.444/0001-44,false

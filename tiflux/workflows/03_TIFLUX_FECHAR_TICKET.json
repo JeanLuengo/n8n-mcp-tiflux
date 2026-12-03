@@ -1,0 +1,927 @@
+{
+  "name": "TIFLUX | Fechar ticket",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "ticket_number"
+            },
+            {
+              "name": "requested_by"
+            },
+            {
+              "name": "solucao"
+            },
+            {
+              "name": "confirmado"
+            }
+          ]
+        }
+      },
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -656,
+        80
+      ],
+      "id": "d384a231-f379-4101-bb40-76241b1df8e0"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// VALIDAR E COTAS (FECHAR) — mais restrito que a criação: altera ticket existente.\n// =====================================================================\nconst COTA = { por_analista_min: 3, por_analista_dia: 20, global_hora: 60 };\nconst DOMINIO = /@example\\.com$/i;\nconst i = $input.first().json;\nconst out = {\n  ticket_number: String(i.ticket_number || '').replace(/\\D/g, ''),\n  requested_by: String(i.requested_by || '').trim().toLowerCase(),\n  solucao: String(i.solucao || '').trim(),\n  confirmado: String(i.confirmado || '').trim().toLowerCase(),\n};\nconst erros = [];\nif (!out.ticket_number) erros.push('ticket_number obrigatório (só o número)');\nif (!DOMINIO.test(out.requested_by)) erros.push('requested_by deve ser o e-mail @example.com do operador do ambiente de teste');\nif (out.solucao.length < 15) erros.push('solucao obrigatória (mín. 15 caracteres): descreva o que foi feito');\nif (out.solucao.length > 5000) erros.push('solucao excede 5000 caracteres');\n// a IA só pode mandar 'sim' depois de mostrar número/título/cliente e o usuário confirmar\nif (out.confirmado !== 'sim') erros.push(\"confirmado deve ser 'sim' — mostre número, título e cliente ao usuário e peça confirmação explícita antes\");\nif (erros.length) throw new Error('Validação: ' + erros.join('; '));\n\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.hist = (sd.hist || []).filter(e => agora - e.ts < 86400000);\nconst meus = sd.hist.filter(e => e.by === out.requested_by);\nconst conta = (l, ms) => l.filter(e => agora - e.ts < ms).length;\nconst regras = [\n  [conta(meus, 60e3), COTA.por_analista_min, '1 minuto'],\n  [meus.length, COTA.por_analista_dia, '24 horas'],\n  [conta(sd.hist, 3600e3), COTA.global_hora, '1 hora (cota global)'],\n];\nfor (const [usado, max, janela] of regras)\n  if (usado >= max) return [{ json: { ...out, bloqueado: true, status: 'cota_excedida',\n    mensagem: `Limite de ${max} fechamentos em ${janela} atingido. NÃO tente de novo; avise o usuário.` } }];\nsd.hist.push({ ts: agora, by: out.requested_by, t: out.ticket_number });\nout.bloqueado = false;\nreturn [{ json: out }];"
+      },
+      "name": "Validar e cotas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -432,
+        80
+      ],
+      "id": "64d66309-8733-411f-8521-a114282c0e66"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.bloqueado }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Bloqueado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        80
+      ],
+      "id": "d1374c13-a4aa-4efa-8a86-a73ca9d94a81"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            },
+            {
+              "name": "mensagem",
+              "value": "={{ $json.mensagem }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Resposta bloqueio",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        16,
+        0
+      ],
+      "id": "e9bc0b20-d14d-4611-8466-f0aa60bc7940"
+    },
+    {
+      "parameters": {
+        "jsCode": "// LIMITADOR DE TAXA — compartilha o orçamento com o fluxo de criação\n// (mesmo token da API TiFlux). Máx. 20 req/min, 1,5s entre chamadas.\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\nlet espera = 0;\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota leitura",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16,
+        192
+      ],
+      "id": "0a8ac6e7-f3a2-4b55-9b2e-1c28aecf3053"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.tiflux.com/api/v2/tickets/{{ $('Validar e cotas').first().json.ticket_number }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "name": "Ler ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        192
+      ],
+      "id": "151dcc11-3671-44a7-9637-10c0999b5728",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// AVALIAR ESCOPO — quem pode alterar o ticket (cancelar / fechar / editar).\n// Ordem do mais específico para o mais amplo, para a auditoria registrar\n// o motivo mais preciso (se o analista for o responsável, grava \"responsável\",\n// não \"administrador\"):\n//  (1) responsável  (2) solicitante \n//  (4) gestor da mesa do ticket (GESTORES_MESA)\n//  (5) administrador configurado (ADMINS) → qualquer ticket, qualquer mesa\n// Ticket já fechado/cancelado continua barrado para TODOS.\n// =====================================================================\n\n// ---- CONFIGURAÇÃO (manter IGUAL nos 3 subfluxos) ---------------------\nconst ADMINS = [];\n\n// Chave = ID da mesa no TiFlux (não muda se renomearem a mesa).\n// Para ter cogestor, basta acrescentar e-mails no array.\nconst GESTORES_MESA = {};\n// ----------------------------------------------------------------------\n\nconst v = $('Validar e cotas').first().json;\nconst r = $input.first().json;\nconst sd = $getWorkflowStaticData('global');\n\n// Atualiza o limitador com os cabeçalhos de rate limit da resposta\nconst h = r.headers || {};\nconst rem = Number(h['ratelimit-remaining']);\nconst reset = Date.parse(h['ratelimit-reset']);\nif (!isNaN(rem)) sd.rl_remaining = rem;\nif (!isNaN(reset)) sd.rl_reset_at = reset;\n\nif (r.statusCode === 404)\n  return [{ json: { permitido: false, status: 'nao_encontrado', mensagem: `Ticket #${v.ticket_number} não existe.` } }];\nif (r.statusCode !== 200)\n  throw new Error(`TiFlux ${r.statusCode} ao ler o ticket: ${JSON.stringify(r.body || {}).slice(0, 300)}`);\n\nconst t = (r.body && (r.body.ticket || r.body.data)) || r.body || {};\nconst low = s => String(s || '').trim().toLowerCase();\nconst email = v.requested_by; // já validado como @example.com\n\n// Campos lidos de forma defensiva (a API varia o formato entre rotas)\nconst resp = t.responsible || t.responsible_user || t.attendant || {};\nconst reqs = t.requestor || {};\nconst desk_id = (t.desk && t.desk.id) || t.desk_id || null;\nconst desk_nome = String((t.desk && t.desk.name) || t.desk_name || (typeof t.desk === 'string' ? t.desk : '') || '');\n\nconst emails_resp = [resp.email, t.responsible_email].map(low).filter(Boolean);\nconst emails_req = [reqs.email, t.requestor_email].map(low).filter(Boolean);\n// String() porque a API pode devolver o ID como número\nconst gestores = (desk_id != null ? GESTORES_MESA[String(desk_id)] || [] : []).map(low);\nconst is_admin = ADMINS.map(low).includes(email);\n\nconst fechado = t.is_closed === true\n  || /closed|fechad|cancel/i.test(String((t.status && (t.status.name || t.status)) || ''));\n\n// Primeira regra verdadeira define o motivo (vai para a comunicação interna)\nconst regras = [\n  [emails_resp.includes(email), 'responsável'],\n  [emails_req.includes(email), 'solicitante'],\n  [gestores.includes(email), `gestor da mesa ${desk_nome || desk_id}`],\n  [is_admin, 'administrador configurado'],\n];\nconst motivo = (regras.find(([ok]) => ok) || [])[1] || null;\n\nconst resumo = {\n  titulo: t.title || '',\n  cliente: (t.client && (t.client.name || t.client)) || '',\n  mesa: desk_nome,\n  desk_id,\n  stage_id: (t.stage && t.stage.id) || t.stage_id || null,\n  stage_nome: (t.stage && (t.stage.name || t.stage)) || t.stage_name || '',\n  responsible_id: resp.id || t.responsible_id || null,\n};\n\nif (fechado)\n  return [{ json: { permitido: false, status: 'ja_fechado', ...resumo,\n    mensagem: `Ticket #${v.ticket_number} já está fechado/cancelado. Nada foi feito.` } }];\n\nif (!motivo)\n  return [{ json: { permitido: false, status: 'sem_permissao', ...resumo,\n    mensagem: `${email} não é responsável, solicitante nem gestor da mesa ${desk_nome || desk_id || '?'}. Nada foi feito; peça ao responsável ou ao gestor da mesa.`,\n    debug_campos: Object.keys(t).slice(0, 40).join(',') } }];\n\nreturn [{ json: { permitido: true, motivo, ...resumo } }];"
+      },
+      "name": "Avaliar escopo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        464,
+        192
+      ],
+      "id": "dd0aacb1-e29d-4e92-b05a-c1111cb9653d"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.permitido }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Permitido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        688,
+        192
+      ],
+      "id": "a4abcf08-fbf9-4351-b16b-a5356648892f"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            },
+            {
+              "name": "numero",
+              "value": "={{ $('Validar e cotas').first().json.ticket_number }}",
+              "type": "string"
+            },
+            {
+              "name": "titulo",
+              "value": "={{ $json.titulo }}",
+              "type": "string"
+            },
+            {
+              "name": "mensagem",
+              "value": "={{ $json.mensagem }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Resposta negada",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        912,
+        176
+      ],
+      "id": "c9065246-eb89-4bfe-8f61-5ab94419dd2b"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Auditoria ANTES de fechar: se o fechamento falhar, fica o registro da tentativa.\nconst v = $('Validar e cotas').first().json;\nconst e = $('Avaliar escopo').first().json;\nconst esc = s => String(s).replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\nconst quando = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });\nconst html = `<p><b>Rastreabilidade — FECHAMENTO solicitado via MCP</b></p><ul>`\n  + `<li><b>Solicitado por:</b> ${esc(v.requested_by)} (${esc(e.motivo)})</li>`\n  + `<li><b>Data/hora:</b> ${quando} (America/Sao_Paulo)</li>`\n  + `<li><b>Execução n8n:</b> #${$execution.id}</li></ul>`\n  + `<p><b>Solução:</b></p><p>${esc(v.solucao).replace(/\\n/g, '<br>')}</p>`;\nreturn [{ json: { ic_html: html } }];"
+      },
+      "name": "Montar auditoria",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        368
+      ],
+      "id": "06494b71-d9fe-41b0-933a-3993b763820d"
+    },
+    {
+      "parameters": {
+        "jsCode": "// LIMITADOR DE TAXA — compartilha o orçamento com o fluxo de criação\n// (mesmo token da API TiFlux). Máx. 20 req/min, 1,5s entre chamadas.\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\nlet espera = 0;\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota auditoria",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1136,
+        368
+      ],
+      "id": "4a7e5d86-c67e-4c27-a34c-28795d05dfb4"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.tiflux.com/api/v2/tickets/{{ $('Validar e cotas').first().json.ticket_number }}/internal_communications",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $('Montar auditoria').first().json.ic_html }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "name": "Registrar auditoria",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        368
+      ],
+      "id": "ba2690ff-e44d-4a27-90d4-27a3622c0956",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// LIMITADOR DE TAXA — compartilha o orçamento com o fluxo de criação\n// (mesmo token da API TiFlux). Máx. 20 req/min, 1,5s entre chamadas.\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\nlet espera = 0;\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota fechar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3152,
+        368
+      ],
+      "id": "175171ec-cfd6-4c00-9a29-22c7be02e89b"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.tiflux.com/api/v2/tickets/{{ $('Validar e cotas').first().json.ticket_number }}/close",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "name": "Fechar ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3376,
+        288
+      ],
+      "id": "5d6d8e9b-de43-4f41-a62b-5b7e40c12aff",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// AVALIAR FECHAMENTO — re-tenta só 429 (até 4x). Fechar é idempotente,\n// mas 5xx não é re-tentado para não mascarar erro de regra do TiFlux.\nconst r = $input.first().json;\nconst h = r.headers || {};\nconst sd = $getWorkflowStaticData('global');\nconst rem = Number(h['ratelimit-remaining']); const reset = Date.parse(h['ratelimit-reset']);\nif (!isNaN(rem)) sd.rl_remaining = rem;\nif (!isNaN(reset)) sd.rl_reset_at = reset;\nconst tentativa = $runIndex + 1;\nif ([200, 201, 204].includes(r.statusCode)) return [{ json: { retry: false, ok: true, tentativas: tentativa } }];\nif (r.statusCode === 429 && tentativa < 4) {\n  const w = h['retry-after'] ? Number(h['retry-after']) : (!isNaN(reset) ? Math.ceil((reset - Date.now()) / 1000) + 1 : 5 * 2 ** (tentativa - 1));\n  return [{ json: { retry: true, wait_s: Math.min(Math.max(w, 2), 90) } }];\n}\nconst est = $('Avaliar mover').isExecuted ? ' Estágio: ' + $('Avaliar mover').first().json.estagio + '.' : ' Estágio não foi movido: ' + $('Escolher estágio').first().json.criterio + ' [' + $('Escolher estágio').first().json.estagios_lidos + '].';\nthrow new Error(`TiFlux ${r.statusCode} ao fechar (${tentativa} tentativa(s)): ${JSON.stringify(r.body || {}).slice(0, 500)}. A auditoria da tentativa já foi registrada na comunicação interna.${est}`);"
+      },
+      "name": "Avaliar fechamento",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3600,
+        288
+      ],
+      "id": "b3a2e1c0-8947-40ec-94de-68cb2a55b538"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.retry }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Retry fechar?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3824,
+        288
+      ],
+      "id": "a76545eb-abd1-4982-95f7-bbe76b94bde2"
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.wait_s }}"
+      },
+      "name": "Esperar rate limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4048,
+        272
+      ],
+      "webhookId": "6d47592f-a6a2-55bd-8fef-a1cbd7d7d212",
+      "id": "0381ee51-9c08-445a-a9b6-26376652c824"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "status",
+              "value": "fechado",
+              "type": "string"
+            },
+            {
+              "name": "numero",
+              "value": "={{ $('Validar e cotas').first().json.ticket_number }}",
+              "type": "string"
+            },
+            {
+              "name": "titulo",
+              "value": "={{ $('Avaliar escopo').first().json.titulo }}",
+              "type": "string"
+            },
+            {
+              "name": "link",
+              "value": "=https://helpdesk.example.com/v/tickets/{{ $('Validar e cotas').first().json.ticket_number }}/basic_info",
+              "type": "string"
+            },
+            {
+              "name": "auditoria",
+              "value": "={{ [200,201].includes($('Registrar auditoria').first().json.statusCode) ? 'ok' : 'falhou ' + $('Registrar auditoria').first().json.statusCode }}",
+              "type": "string"
+            },
+            {
+              "name": "estagio",
+              "value": "={{ $('Avaliar mover').isExecuted ? $('Avaliar mover').first().json.estagio : $('Escolher estágio').first().json.criterio }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Resposta final",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        4048,
+        464
+      ],
+      "id": "ed4ff0b7-efc3-4b1b-8be9-c1020c6bf9cc"
+    },
+    {
+      "parameters": {
+        "jsCode": "// LIMITADOR DE TAXA — compartilha o orçamento com o fluxo de criação\n// (mesmo token da API TiFlux). Máx. 20 req/min, 1,5s entre chamadas.\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\nlet espera = 0;\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota estágios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        368
+      ],
+      "id": "435719e4-dbe9-4392-a0c9-97e2368e927d"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.tiflux.com/api/v2/desks/{{ $('Avaliar escopo').first().json.desk_id || 1027 }}/stages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Listar estágios",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1808,
+        368
+      ],
+      "id": "35bc6999-6ea0-447c-8bed-bd7b816592ad",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// ESCOLHER ESTÁGIO — o TiFlux recusa fechar ticket no 1º estágio\n// (\"Can't close ticket in first stage\"). Antes de fechar, move o ticket\n// para o estágio de conclusão da mesa. Nunca derruba o fluxo: se não achar\n// estágio, segue para o fechamento e o erro do TiFlux volta legível.\n// =====================================================================\nconst NOMES_CONCLUSAO = /conclu|finaliz|resolvid|solucion|encerr|done|complet/i;\nconst esc = $('Avaliar escopo').first().json;\nconst r = $input.first().json;\nconst sd = $getWorkflowStaticData('global');\nconst h = r.headers || {};\nconst rem = Number(h['ratelimit-remaining']); const reset = Date.parse(h['ratelimit-reset']);\nif (!isNaN(rem)) sd.rl_remaining = rem;\nif (!isNaN(reset)) sd.rl_reset_at = reset;\n\nconst b = r.body;\nlet lista = Array.isArray(b) ? b : (b && (b.stages || b.data || b.items)) || [];\nlista = lista.filter(s => s && s.id != null);\n// ordena pela posição, se a API informar; senão mantém a ordem recebida\nconst pos = s => Number(s.position ?? s.order ?? s.sequence ?? s.index ?? NaN);\nif (lista.every(s => !isNaN(pos(s)))) lista.sort((a, c) => pos(a) - pos(c));\n\nlet alvo = null, criterio = '';\nif (r.statusCode !== 200 || !lista.length) {\n  criterio = `estágios não lidos (HTTP ${r.statusCode})`;\n} else {\n  alvo = lista.find(s => NOMES_CONCLUSAO.test(String(s.name || '')));\n  criterio = alvo ? 'nome de conclusão' : '';\n  if (!alvo && lista.length > 1) { alvo = lista[lista.length - 1]; criterio = 'último estágio da mesa'; }\n}\nconst atual = String(esc.stage_id || '');\nconst mover = !!alvo && String(alvo.id) !== atual;\nreturn [{ json: {\n  mover, stage_id: alvo ? alvo.id : null, stage_nome: alvo ? (alvo.name || '') : '',\n  stage_anterior: esc.stage_nome || atual || '?', criterio: mover ? criterio : (alvo ? 'já está no estágio de conclusão' : criterio),\n  estagios_lidos: lista.map(s => `${s.id}:${s.name}`).join(' | ').slice(0, 400),\n} }];"
+      },
+      "name": "Escolher estágio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2032,
+        368
+      ],
+      "id": "02caaef7-36fc-475e-86e5-a8edc189443b"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mover }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Mover estágio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2256,
+        368
+      ],
+      "id": "21673714-c875-4b76-8f51-573cb849b550"
+    },
+    {
+      "parameters": {
+        "jsCode": "// LIMITADOR DE TAXA — compartilha o orçamento com o fluxo de criação\n// (mesmo token da API TiFlux). Máx. 20 req/min, 1,5s entre chamadas.\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\nlet espera = 0;\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota mover",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2480,
+        288
+      ],
+      "id": "6b3e78ae-7666-4eaa-baf7-9b01f5711d6c"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.tiflux.com/api/v2/tickets/{{ $('Validar e cotas').first().json.ticket_number }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ stage_id: $('Escolher estágio').first().json.stage_id }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Mover para conclusão",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2704,
+        288
+      ],
+      "id": "f7da2a82-165e-4f6f-8c98-669d700bf8a5",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// AVALIAR MOVER — falha ao mover NÃO para o fluxo: tenta fechar mesmo assim;\n// se o TiFlux recusar, o erro do fechamento explica o motivo.\nconst r = $input.first().json;\nconst sd = $getWorkflowStaticData('global');\nconst h = r.headers || {};\nconst rem = Number(h['ratelimit-remaining']); const reset = Date.parse(h['ratelimit-reset']);\nif (!isNaN(rem)) sd.rl_remaining = rem;\nif (!isNaN(reset)) sd.rl_reset_at = reset;\nconst e = $('Escolher estágio').first().json;\nconst ok = [200, 201, 204].includes(r.statusCode);\nreturn [{ json: { estagio: ok\n  ? `movido de \"${e.stage_anterior}\" para \"${e.stage_nome}\" (${e.criterio})`\n  : `falhou ao mover (HTTP ${r.statusCode}: ${JSON.stringify(r.body || {}).slice(0, 200)})` } }];"
+      },
+      "name": "Avaliar mover",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2928,
+        288
+      ],
+      "id": "83f96171-4307-44d3-9f4e-d44de48cb570"
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Validar e cotas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar e cotas": {
+      "main": [
+        [
+          {
+            "node": "Bloqueado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bloqueado?": {
+      "main": [
+        [
+          {
+            "node": "Resposta bloqueio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cota leitura",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota leitura": {
+      "main": [
+        [
+          {
+            "node": "Ler ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler ticket": {
+      "main": [
+        [
+          {
+            "node": "Avaliar escopo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avaliar escopo": {
+      "main": [
+        [
+          {
+            "node": "Permitido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Permitido?": {
+      "main": [
+        [
+          {
+            "node": "Montar auditoria",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resposta negada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar auditoria": {
+      "main": [
+        [
+          {
+            "node": "Cota auditoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota auditoria": {
+      "main": [
+        [
+          {
+            "node": "Registrar auditoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registrar auditoria": {
+      "main": [
+        [
+          {
+            "node": "Cota estágios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota fechar": {
+      "main": [
+        [
+          {
+            "node": "Fechar ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fechar ticket": {
+      "main": [
+        [
+          {
+            "node": "Avaliar fechamento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avaliar fechamento": {
+      "main": [
+        [
+          {
+            "node": "Retry fechar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry fechar?": {
+      "main": [
+        [
+          {
+            "node": "Esperar rate limit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resposta final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Esperar rate limit": {
+      "main": [
+        [
+          {
+            "node": "Cota fechar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota estágios": {
+      "main": [
+        [
+          {
+            "node": "Listar estágios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar estágios": {
+      "main": [
+        [
+          {
+            "node": "Escolher estágio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escolher estágio": {
+      "main": [
+        [
+          {
+            "node": "Mover estágio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mover estágio?": {
+      "main": [
+        [
+          {
+            "node": "Cota mover",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cota fechar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota mover": {
+      "main": [
+        [
+          {
+            "node": "Mover para conclusão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mover para conclusão": {
+      "main": [
+        [
+          {
+            "node": "Avaliar mover",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avaliar mover": {
+      "main": [
+        [
+          {
+            "node": "Cota fechar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

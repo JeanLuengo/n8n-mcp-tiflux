@@ -1,0 +1,458 @@
+{
+  "name": "MCP | TiFlux ticket tools",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "bearerAuth",
+        "path": "tiflux-mcp"
+      },
+      "type": "@n8n/n8n-nodes-langchain.mcpTrigger",
+      "typeVersion": 2,
+      "position": [
+        1984,
+        704
+      ],
+      "id": "629e5a16-ed9e-40bb-9a08-a1bed1a870df",
+      "name": "MCP Server Trigger",
+      "webhookId": "d5a7a382-f8d4-5765-acfb-17582c9a86d5",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "",
+          "name": "MCP Bearer Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "description": "Cria um chamado de teste. Mostre título, descrição, cliente e mesa, e confirme com a pessoa antes de chamar. Use nomes em vez de IDs sempre que possível. Se houver duplicidade ou limite atingido, informe e não repita.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "__ID_SUBFLUXO_CRIAR__",
+          "cachedResultName": "TIFLUX | Criar ticket"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "title": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('title', 'Título curto e claro do que é (ex.: Configurar estação nova do financeiro; Erro no certificado digital). Mesa, catálogo e tipo saem dele.', 'string') }}",
+            "description": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('description', 'Descrição em HTML simples (p, ul, li, b).', 'string') }}",
+            "requested_by": "demo.operator@example.com",
+            "mesa_nome": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('mesa_nome', 'Nome da mesa (ex.: SUPORTE, INFRAESTRUTURA, REDES, APLICACOES, BACKUP, DESENVOLVIMENTO). Vazio = o fluxo escolhe pelo assunto. Nunca pergunte ID.', 'string', '') }}",
+            "cliente_nome": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('cliente_nome', 'Nome, trecho do nome ou CNPJ do cliente, como o usuário falou. Vazio = EMPRESA DEMO. Nunca pergunte ID.', 'string', '') }}",
+            "desk_id": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('desk_id', 'Envie 0. A mesa é resolvida por mesa_nome ou pelo assunto.', 'number', 0) }}",
+            "client_id": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('client_id', 'Envie 0. O cliente é resolvido por cliente_nome.', 'number', 0) }}",
+            "priority_id": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('priority_id', 'Envie 0. O fluxo escolhe a prioridade da mesa.', 'number', 0) }}",
+            "services_catalogs_item_id": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('services_catalogs_item_id', 'Envie 0. O fluxo escolhe o item de catálogo pelo título.', 'number', 0) }}",
+            "requestor_id": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('requestor_id', 'Envie 0. Só preencha com o id devolvido em SOLICITANTE NECESSARIO, depois que o usuário escolher a pessoa pelo nome.', 'number', 0) }}",
+            "internal_communication": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('internal_communication', 'Opcional: observação interna do analista.', 'string', '') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "description",
+              "displayName": "description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "requestor_id",
+              "displayName": "requestor_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "requested_by",
+              "displayName": "requested_by",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "internal_communication",
+              "displayName": "internal_communication",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "desk_id",
+              "displayName": "desk_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "priority_id",
+              "displayName": "priority_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "services_catalogs_item_id",
+              "displayName": "services_catalogs_item_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "client_id",
+              "displayName": "client_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "mesa_nome",
+              "displayName": "mesa_nome",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "cliente_nome",
+              "displayName": "cliente_nome",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "name": "criar_ticket_tiflux",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1800,
+        936
+      ],
+      "id": "22abcd5e-de51-4481-a883-47d662e1b1f9"
+    },
+    {
+      "parameters": {
+        "description": "Fecha um chamado no ambiente de teste. Confirme o número do chamado, o cliente e a solução aplicada. Só envie confirmado=sim após a confirmação da pessoa.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "__ID_SUBFLUXO_FECHAR__",
+          "cachedResultName": "TIFLUX | Fechar ticket"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_number": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('ticket_number', 'Número do ticket no TiFlux, só dígitos (ex.: 12345). É o número que o usuário fala ou o que aparece em gold.vw_tickets.ticket_number.', 'string') }}",
+            "requested_by": "demo.operator@example.com",
+            "solucao": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('solucao', 'O que foi feito para resolver (mínimo 15 caracteres). Vai para o ticket.', 'string') }}",
+            "confirmado": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('confirmado', 'Envie sim somente depois que o usuário confirmou explicitamente no chat.', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "ticket_number",
+              "displayName": "ticket_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "requested_by",
+              "displayName": "requested_by",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "solucao",
+              "displayName": "solucao",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "confirmado",
+              "displayName": "confirmado",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "name": "fechar_ticket_tiflux",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1928,
+        936
+      ],
+      "id": "08b82925-d437-45f3-aa17-496941e0d401"
+    },
+    {
+      "parameters": {
+        "description": "Cancela um chamado no ambiente de teste. Confirme o número, o cliente e o motivo. Só envie confirmado=sim após a confirmação da pessoa. Para registrar uma solução, use fechar, não cancelar.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "__ID_SUBFLUXO_CANCELAR__",
+          "cachedResultName": "TIFLUX | Cancelar ticket"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_number": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('ticket_number', 'Número do ticket no TiFlux, só dígitos (ex.: 12345). É o número que o usuário fala ou o que aparece em gold.vw_tickets.ticket_number.', 'string') }}",
+            "confirmado": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('confirmado', 'Envie sim somente depois que o usuário confirmou explicitamente no chat.', 'string') }}",
+            "motivo": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('motivo', 'Por que o ticket não será feito (mínimo 15 caracteres).', 'string') }}",
+            "requested_by": "demo.operator@example.com"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "ticket_number",
+              "displayName": "ticket_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "requested_by",
+              "displayName": "requested_by",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "motivo",
+              "displayName": "motivo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "confirmado",
+              "displayName": "confirmado",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "name": "cancelar_ticket_tiflux",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        2056,
+        936
+      ],
+      "id": "5a81bde1-7b27-4c4b-ad3a-68121ca2c503"
+    },
+    {
+      "parameters": {
+        "description": "Edita um chamado aberto no ambiente de teste. Confirme o número, a alteração exata e o motivo. Prefira complementar à substituição da descrição. Só envie confirmado=sim após a confirmação da pessoa.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "__ID_SUBFLUXO_EDITAR__",
+          "cachedResultName": "TIFLUX | Editar ticket"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_number": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('ticket_number', 'Número do ticket no TiFlux, só dígitos (ex.: 12345). É o número que o usuário fala ou o que aparece em gold.vw_tickets.ticket_number.', 'string') }}",
+            "requested_by": "demo.operator@example.com",
+            "modo": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('modo', 'complementar (padrão: acrescenta ao fim da descrição) ou substituir (só se o usuário pedir).', 'string', 'complementar') }}",
+            "titulo": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('titulo', 'Novo título. Vazio = não muda.', 'string', '') }}",
+            "conteudo": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('conteudo', 'Texto a gravar na descrição, em HTML simples (p, ul, li, b).', 'string') }}",
+            "motivo": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('motivo', 'Motivo da edição (mínimo 15 caracteres).', 'string') }}",
+            "confirmado": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('confirmado', 'Envie sim somente depois que o usuário confirmou explicitamente no chat.', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "ticket_number",
+              "displayName": "ticket_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "requested_by",
+              "displayName": "requested_by",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "modo",
+              "displayName": "modo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "titulo",
+              "displayName": "titulo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "conteudo",
+              "displayName": "conteudo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "motivo",
+              "displayName": "motivo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "confirmado",
+              "displayName": "confirmado",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "name": "editar_ticket_tiflux",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        2184,
+        936
+      ],
+      "id": "dfc49063-a4c3-47fe-a19d-709c1b5072bb"
+    }
+  ],
+  "connections": {
+    "criar_ticket_tiflux": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "fechar_ticket_tiflux": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "cancelar_ticket_tiflux": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "editar_ticket_tiflux": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "saveDataSuccessExecution": "none",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

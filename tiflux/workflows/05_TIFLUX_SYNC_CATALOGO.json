@@ -1,0 +1,331 @@
+{
+  "name": "TIFLUX | Sync catálogo das mesas",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "name": "Todo dia 06h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "f57e6e4d-442c-4c6a-983d-ad0938b934d4"
+    },
+    {
+      "parameters": {},
+      "name": "Rodar manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "id": "f4b5f245-2ec3-4e27-806a-c751729995e8"
+    },
+    {
+      "parameters": {
+        "url": "https://api.tiflux.com/api/v2/desks",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          },
+          "timeout": 30000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "active",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            },
+            {
+              "name": "offset",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "name": "Listar mesas",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "b7233e05-5ae5-4c22-8826-efe6e4623237"
+    },
+    {
+      "parameters": {
+        "jsCode": "// SEPARAR MESAS: uma saída por mesa ativa. Lista vazia ou truncada aborta o sync\n// (o Postgres apagaria o catálogo das mesas que \"sumiram\").\nconst r = $input.first().json;\nif (r.statusCode !== 200) throw new Error(`GET /desks falhou: HTTP ${r.statusCode} ${JSON.stringify(r.body || {}).slice(0, 300)}`);\nconst b = r.body;\nconst desks = Array.isArray(b) ? b : (b && (b.data || b.desks)) || [];\nif (!desks.length) throw new Error('GET /desks voltou vazio. Nada foi alterado.');\nif (desks.length >= 200) throw new Error('GET /desks voltou 200 mesas: lista pode estar truncada. Nada foi alterado.');\nreturn desks.map(d => ({ json: { desk_id: Number(d.id), desk_name: String(d.name || '').trim() } }));"
+      },
+      "name": "Separar mesas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        100
+      ],
+      "id": "ad9dd54a-4785-4046-a69f-e2496d21dc55"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.tiflux.com/api/v2/desks/{{ $json.desk_id }}/services-catalogs-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 3000
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "200"
+            },
+            {
+              "name": "offset",
+              "value": "1"
+            }
+          ]
+        }
+      },
+      "name": "Itens do catálogo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "f4871c36-43c2-4dfd-a38a-2465950c4250"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.tiflux.com/api/v2/desks/{{ $('Separar mesas').item.json.desk_id }}/priorities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 3000
+            }
+          }
+        }
+      },
+      "name": "Prioridades",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "d8978418-9b85-49ad-a031-baa364a041f7"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MONTAR LINHAS: junta mesa + catálogo + prioridades (as 3 listas estão alinhadas por índice,\n// porque cada HTTP devolve exatamente 1 saída por mesa). Qualquer falha aborta SEM gravar.\nconst mesas = $('Separar mesas').all();\nconst cats = $('Itens do catálogo').all();\nconst prios = $input.all();\nconst lista = b => Array.isArray(b) ? b : (b && (b.data || b.items)) || [];\nconst rows = [], falhas = [];\n\nmesas.forEach((m, i) => {\n  const { desk_id, desk_name } = m.json;\n  const c = cats[i] && cats[i].json, p = prios[i] && prios[i].json;\n  if (!c || c.statusCode !== 200) falhas.push(`${desk_name}: catálogo HTTP ${c && c.statusCode}`);\n  if (!p || p.statusCode !== 200) falhas.push(`${desk_name}: prioridades HTTP ${p && p.statusCode}`);\n  const lc = lista(c && c.body), lp = lista(p && p.body);\n  if (lc.length >= 200) falhas.push(`${desk_name}: catálogo com 200 itens, pode estar truncado`);\n  for (const it of lc) rows.push({ desk_id, desk_name, tipo: 'catalogo', item_id: Number(it.id),\n    area: (it.area && it.area.name) || null, item_name: String(it.name || '').trim() });\n  for (const it of lp) rows.push({ desk_id, desk_name, tipo: 'prioridade', item_id: Number(it.id),\n    area: null, item_name: String(it.name || '').trim() });\n});\n\nif (falhas.length) throw new Error('Sync abortado, nada gravado: ' + falhas.join('; '));\nif (!rows.length) throw new Error('Nenhum item lido da API. Nada gravado.');\nreturn [{ json: { mesas: mesas.length, linhas: rows.length, payload: JSON.stringify(rows) } }];"
+      },
+      "name": "Montar linhas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ],
+      "id": "5ca3178f-a682-4cb7-a019-07ac82f3e329"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH dados AS (\n  SELECT * FROM jsonb_to_recordset($1::jsonb)\n    AS x(desk_id int, desk_name text, tipo text, item_id int, area text, item_name text)\n), apagados AS (\n  DELETE FROM silver.tiflux_catalogo t\n  WHERE NOT EXISTS (SELECT 1 FROM dados d WHERE d.desk_id = t.desk_id AND d.tipo = t.tipo AND d.item_id = t.item_id)\n  RETURNING 1\n), gravados AS (\n  INSERT INTO silver.tiflux_catalogo (desk_id, desk_name, tipo, item_id, area, item_name, atualizado_em)\n  SELECT desk_id, desk_name, tipo, item_id, area, item_name, now() FROM dados\n  ON CONFLICT (desk_id, tipo, item_id) DO UPDATE\n    SET desk_name = EXCLUDED.desk_name, area = EXCLUDED.area, item_name = EXCLUDED.item_name, atualizado_em = now()\n  RETURNING 1\n)\nSELECT (SELECT count(*) FROM gravados) AS gravados, (SELECT count(*) FROM apagados) AS apagados",
+        "options": {
+          "queryReplacement": "={{ [$json.payload] }}"
+        }
+      },
+      "name": "Gravar catálogo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1440,
+        100
+      ],
+      "id": "ff94155e-f67f-4fb7-b45b-2ea769eecc45"
+    }
+  ],
+  "connections": {
+    "Todo dia 06h": {
+      "main": [
+        [
+          {
+            "node": "Listar mesas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rodar manual": {
+      "main": [
+        [
+          {
+            "node": "Listar mesas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar mesas": {
+      "main": [
+        [
+          {
+            "node": "Separar mesas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Separar mesas": {
+      "main": [
+        [
+          {
+            "node": "Itens do catálogo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Itens do catálogo": {
+      "main": [
+        [
+          {
+            "node": "Prioridades",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prioridades": {
+      "main": [
+        [
+          {
+            "node": "Montar linhas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar linhas": {
+      "main": [
+        [
+          {
+            "node": "Gravar catálogo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveDataSuccessExecution": "all",
+    "availableInMCP": false
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

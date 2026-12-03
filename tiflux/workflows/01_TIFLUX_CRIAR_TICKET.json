@@ -1,0 +1,1325 @@
+{
+  "name": "TIFLUX | Criar ticket",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "title"
+            },
+            {
+              "name": "description"
+            },
+            {
+              "name": "requestor_id",
+              "type": "number"
+            },
+            {
+              "name": "requested_by"
+            },
+            {
+              "name": "internal_communication"
+            },
+            {
+              "name": "desk_id",
+              "type": "number"
+            },
+            {
+              "name": "priority_id",
+              "type": "number"
+            },
+            {
+              "name": "services_catalogs_item_id",
+              "type": "number"
+            },
+            {
+              "name": "client_id",
+              "type": "number"
+            },
+            {
+              "name": "mesa_nome"
+            },
+            {
+              "name": "cliente_nome"
+            }
+          ]
+        }
+      },
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        400,
+        400
+      ],
+      "id": "50e23056-8842-4caf-9236-d93b18ab3c74"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// VALIDAR E COTAS — porta de entrada. Nada chega ao TiFlux sem passar aqui.\n// =====================================================================\nconst COTA = {\n  por_analista_min: 5,     // rajada: no máx. 5 tickets/minuto por analista\n  por_analista_hora: 30,   // uso normal alto\n  por_analista_dia: 100,   // teto diário por analista\n  global_hora: 150,        // teto do fluxo inteiro (todos os analistas)\n  trava_titulo_ms: 2 * 60 * 1000, // mesmo título bloqueado por 2 min\n};\nconst LIMITES = { title: 200, description: 20000, ic: 5000 };\nconst DOMINIO = /@example\\.com$/i;\n\nconst i = $input.first().json;\nconst out = {\n  title: String(i.title || '').trim(),\n  description: String(i.description || '').trim(),\n  requestor_id: Number(i.requestor_id) || null,\n  requested_by: String(i.requested_by || '').trim().toLowerCase(),\n  internal_communication: String(i.internal_communication || '').trim(),\n  desk_id: Number(i.desk_id) || 1027,\n  desk_name: String(i.desk_name || ''),\n  // 0/vazio = o fluxo escolhe em \"Escolher IDs\" (pelo título, com padrão por mesa)\n  priority_id: Number(i.priority_id) || null,\n  services_catalogs_item_id: Number(i.services_catalogs_item_id) || null,\n  client_id: Number(i.client_id) || 9001,\n  // vindos de \"Resolver mesa e cliente\" (IDs já resolvidos pelos nomes)\n  mesa_origem: String(i.mesa_origem || ''),\n  cliente_nome: String(i.cliente_nome_resolvido || ''),\n  cliente_origem: String(i.cliente_origem || ''),\n  avisos_resolucao: String(i.avisos_resolucao || ''),\n};\n\n// ---- validação de campos (erro = throw: volta legível para a IA) ----\nconst erros = [];\nif (out.title.length < 5 || out.title.length > LIMITES.title) erros.push(`title deve ter 5-${LIMITES.title} caracteres`);\nif (out.description.length < 10 || out.description.length > LIMITES.description) erros.push(`description deve ter 10-${LIMITES.description} caracteres`);\nif (out.internal_communication.length > LIMITES.ic) erros.push(`internal_communication excede ${LIMITES.ic} caracteres`);\nif (!DOMINIO.test(out.requested_by)) erros.push('requested_by deve ser o e-mail @example.com do operador do ambiente de teste');\nif (erros.length) throw new Error('Validação: ' + erros.join('; '));\n\n// ---- anti-flood (estado persistido entre execuções de produção) ----\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.hist = (sd.hist || []).filter(e => agora - e.ts < 86400000);\nsd.locks = sd.locks || {};\nfor (const k of Object.keys(sd.locks)) if (agora - sd.locks[k].ts > COTA.trava_titulo_ms) delete sd.locks[k];\n\nconst meus = sd.hist.filter(e => e.by === out.requested_by);\nconst conta = (lista, ms) => lista.filter(e => agora - e.ts < ms).length;\nconst regras = [\n  [conta(meus, 60e3), COTA.por_analista_min, '1 minuto', 60e3, meus],\n  [conta(meus, 3600e3), COTA.por_analista_hora, '1 hora', 3600e3, meus],\n  [meus.length, COTA.por_analista_dia, '24 horas', 86400e3, meus],\n  [conta(sd.hist, 3600e3), COTA.global_hora, '1 hora (cota global do fluxo)', 3600e3, sd.hist],\n];\nfor (const [usado, max, janela, ms, lista] of regras) {\n  if (usado >= max) {\n    const maisAntigo = lista.filter(e => agora - e.ts < ms).sort((a, b) => a.ts - b.ts)[0];\n    const liberaEm = Math.ceil((maisAntigo.ts + ms - agora) / 60000);\n    return [{ json: { ...out, bloqueado: true, status: 'cota_excedida', numero: '',\n      mensagem: `Limite de ${max} tickets em ${janela} atingido para ${out.requested_by}. Libera em ~${liberaEm} min. NÃO tente de novo antes disso; avise o usuário.` } }];\n  }\n}\n\n// ---- trava de título (a consulta no banco pode levar cerca de 1 min para enxergar o ticket novo) ----\nconst chave = `${out.client_id}|${out.desk_id}|${out.title.toLowerCase()}`;\nif (sd.locks[chave]) {\n  const n = sd.locks[chave].numero || '';\n  return [{ json: { ...out, bloqueado: true, status: 'duplicado', numero: String(n),\n    mensagem: `Ticket com esse título acabou de ser criado${n ? ' (#' + n + ')' : ''}. Nada foi criado. NÃO tente de novo.` } }];\n}\nsd.locks[chave] = { ts: agora, numero: null };   // reserva antes de criar\nsd.hist.push({ ts: agora, by: out.requested_by }); // tentativa conta na cota (devolvida se nada for criado)\n\n// ---- solicitante: o e-mail de quem pediu é a fonte da verdade ----\n// requestor_id informado pela IA vira só fallback; o fluxo resolve pelo e-mail\n// (GET /clients/{id}/requestors) e guarda em cache por 24h para poupar rate limit.\nout.requestor_informado = out.requestor_id;\nsd.req_cache = sd.req_cache || {};\nconst ck = `${out.client_id}|${out.requested_by}`;\nconst hit = sd.req_cache[ck];\nif (hit && agora - hit.ts < 86400000) {\n  out.requestor_id = hit.id; out.requestor_nome = hit.nome; out.requestor_origem = 'cache';\n  out.precisa_resolver = false;\n} else {\n  out.precisa_resolver = true;\n}\n\nout.bloqueado = false;\nout.lock_key = chave;\nout.hist_ts = agora; // identifica esta tentativa para devolver a cota se a criação for recusada\nout.cota_hora = `${conta(meus, 3600e3) + 1}/${COTA.por_analista_hora}`;\nout.description_final = `${out.description}<p><i>Aberto via MCP por ${out.requested_by}</i></p>`;\nreturn [{ json: out }];"
+      },
+      "name": "Validar e cotas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1296,
+        400
+      ],
+      "id": "cc84a906-c097-4bac-bfd3-675426300060"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.bloqueado }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Bloqueado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        400
+      ],
+      "id": "38ffd91e-bf01-4ae8-986d-c07c782806c0"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "status",
+              "value": "={{ $json.status }}",
+              "type": "string",
+              "id": "3913d596-8309-4572-b2a8-617f98873390"
+            },
+            {
+              "name": "numero",
+              "value": "={{ $json.numero }}",
+              "type": "string",
+              "id": "7b12316c-3b8c-4e11-a865-7f548fb69347"
+            },
+            {
+              "name": "mensagem",
+              "value": "={{ $json.mensagem }}",
+              "type": "string",
+              "id": "c49231dd-cea0-47c2-8030-d3d67d2c08b8"
+            },
+            {
+              "id": "c801a1c2-feb0-4284-a159-8ebddd0b55a7",
+              "name": "link",
+              "value": "={{ $json.numero ? 'https://helpdesk.example.com/v/tickets/' + $json.numero + '/basic_info' : '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Resposta bloqueio",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1744,
+        208
+      ],
+      "id": "51037675-6ace-4f01-8393-848c18a6f5a7"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH c AS (SELECT max(cliente_key) AS ck FROM gold.vw_tiflux_clientes WHERE tiflux_client_id = $3::bigint) SELECT t.ticket_number FROM gold.vw_tickets t, c WHERE lower(t.title) = lower($1) AND lower(t.desk_name) = lower($2) AND t.created_at >= now() - interval '20 days' AND coalesce(t.is_closed, false) = false AND (c.ck IS NULL OR t.cliente_key = c.ck) LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ [$('Validar e cotas').first().json.title, $('Validar e cotas').first().json.desk_name, $('Validar e cotas').first().json.client_id] }}"
+        }
+      },
+      "name": "Checar duplicata",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1744,
+        400
+      ],
+      "alwaysOutputData": true,
+      "id": "f143d096-72c9-4634-a416-41f6a6434f60",
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ticket_number }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Duplicado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        400
+      ],
+      "id": "a04bc48f-96fe-491e-8571-cb24d3b13b56"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "status",
+              "value": "duplicado",
+              "type": "string",
+              "id": "0ffdc228-40fe-437a-a897-587142781c73"
+            },
+            {
+              "name": "numero",
+              "value": "={{ $json.ticket_number }}",
+              "type": "string",
+              "id": "11c49801-c23b-4592-8b25-ce7d86e4c387"
+            },
+            {
+              "name": "link",
+              "value": "=https://helpdesk.example.com/v/tickets/{{ $json.ticket_number }}/basic_info",
+              "type": "string",
+              "id": "6f287d81-94b6-46a0-ad48-4eb916e14e00"
+            },
+            {
+              "name": "mensagem",
+              "value": "Já existe ticket ABERTO com esse título, nesta mesa e neste cliente, criado nos últimos 20 dias. Nada foi criado. NÃO tente de novo; mostre o ticket existente ao usuário.",
+              "type": "string",
+              "id": "4ddcb0e6-741b-46b3-9ed2-b3da94b19759"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Resposta duplicado",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2192,
+        208
+      ],
+      "id": "ce4f92c9-7d2c-4791-9182-91d7279cc419"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// LIMITADOR DE TAXA — o token da API TiFlux é compartilhado com outros consumidores.\n// Este fluxo se limita a uma fatia do limite e respeita os headers\n// ratelimit-remaining/ratelimit-reset da última resposta.\n// =====================================================================\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\n\nlet espera = 0;\n// 1) orçamento próprio: no máx. N requisições na janela deslizante de 60s\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\n// 2) espaçamento mínimo entre chamadas (evita rajada)\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\n// 3) a API avisou que está quase no limite: espera o reset da janela dela\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\n\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota criar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4432,
+        400
+      ],
+      "id": "c1dbafbd-9df6-483e-9291-e26f2b6f2adc"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.tiflux.com/api/v2/tickets",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "title",
+              "value": "={{ $('Validar e cotas').first().json.title }}"
+            },
+            {
+              "name": "description",
+              "value": "={{ $('Validar e cotas').first().json.description_final }}"
+            },
+            {
+              "name": "client_id",
+              "value": "={{ $('Validar e cotas').first().json.client_id }}"
+            },
+            {
+              "name": "desk_id",
+              "value": "={{ $('Escolher IDs').first().json.desk_id }}"
+            },
+            {
+              "name": "priority_id",
+              "value": "={{ $('Escolher IDs').first().json.priority_id }}"
+            },
+            {
+              "name": "services_catalogs_item_id",
+              "value": "={{ $('Escolher IDs').first().json.services_catalogs_item_id }}"
+            },
+            {
+              "name": "requestor_id",
+              "value": "={{ $('Escolher solicitante').isExecuted ? $('Escolher solicitante').first().json.requestor_id : $('Validar e cotas').first().json.requestor_id }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "name": "Criar ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4656,
+        400
+      ],
+      "id": "15d244b9-329e-420a-899c-07eac8299ce6",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// AVALIAR CRIAÇÃO — só 429 é re-tentado. 5xx/timeout NÃO: o ticket pode ter sido criado\n// e re-tentar geraria duplicata.\nconst r = $input.first().json;\nconst h = r.headers || {};\nconst sd = $getWorkflowStaticData('global');\n// atualiza o estado do rate limit com o que a API informou\nconst rem = Number(h['ratelimit-remaining']);\nconst reset = Date.parse(h['ratelimit-reset']);\nif (!isNaN(rem)) sd.rl_remaining = rem;\nif (!isNaN(reset)) sd.rl_reset_at = reset;\n\nconst MAX_TENTATIVAS = 4;\nconst tentativa = $runIndex + 1; // cada volta do loop incrementa o runIndex deste nó\nconst ok = [200, 201].includes(r.statusCode);\nconst calcEspera = () => {\n  if (h['retry-after']) return Number(h['retry-after']);\n  if (!isNaN(reset)) return Math.ceil((reset - Date.now()) / 1000) + 1;\n  return 5 * 2 ** (tentativa - 1); // backoff exponencial: 5, 10, 20s\n};\nconst vc = $('Validar e cotas').first().json;\nconst chave = vc.lock_key;\nif (ok) {\n  const b = r.body || {};\n  const numero = b.ticket_number || b.number || (b.ticket || {}).ticket_number || null;\n  if (sd.locks && sd.locks[chave]) sd.locks[chave].numero = numero;\n  return [{ json: { retry: false, numero, tentativas: tentativa } }];\n}\nif (r.statusCode === 429 && tentativa < MAX_TENTATIVAS) {\n  return [{ json: { retry: true, wait_s: Math.min(Math.max(calcEspera(), 2), 90), tentativa } }];\n}\nif (sd.locks) delete sd.locks[chave]; // TiFlux recusou: libera o título para nova tentativa\n// 4xx = TiFlux recusou, nada foi criado: devolve a cota. 5xx/timeout: o ticket pode existir, a cota fica.\nif (r.statusCode < 500 && Array.isArray(sd.hist)) sd.hist = sd.hist.filter(e => !(e.ts === vc.hist_ts && e.by === vc.requested_by));\nconst dica = r.statusCode >= 500 ? ' Verifique em gold.vw_tickets se o ticket foi criado ANTES de tentar de novo.' : '';\nthrow new Error(`TiFlux ${r.statusCode} após ${tentativa} tentativa(s): ${JSON.stringify(r.body || {}).slice(0, 500)}${dica}`);"
+      },
+      "name": "Avaliar criação",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4880,
+        400
+      ],
+      "id": "cd7ddb1f-4eed-49b2-bb4e-12583e2a3f1c"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.retry }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Retry criação?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5104,
+        400
+      ],
+      "id": "b56a6c14-5b45-4715-9371-aa3a942d7937"
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.wait_s }}",
+        "unit": "seconds"
+      },
+      "name": "Esperar rate limit criar",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5328,
+        592
+      ],
+      "webhookId": "37ecd002-b628-5e43-8e08-71fa719c4585",
+      "id": "58595c7b-daad-4400-80c4-020e6d59645b"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MONTAR COMUNICAÇÃO — sempre criada: é o registro de auditoria de quem abriu o ticket\n// (a chamada usa uma chave de serviço, então a autoria no TiFlux não identifica o analista).\nconst v = $('Validar e cotas').first().json;\nconst c = $('Avaliar criação').last().json;\nconst s = $('Escolher solicitante').isExecuted ? $('Escolher solicitante').first().json\n  : { requestor_id: v.requestor_id, requestor_nome: v.requestor_nome || '', requestor_origem: v.requestor_origem || 'informado', aviso: '' };\nconst esc = s => String(s).replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));\nconst quando = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });\nlet html = `<p><b>Rastreabilidade — ticket aberto via MCP</b></p><ul>`\n  + `<li><b>Solicitado por:</b> ${esc(v.requested_by)}</li>`\n  + `<li><b>Cliente:</b> ${esc(v.cliente_nome || '')} (#${v.client_id})${v.cliente_origem ? ' — ' + esc(v.cliente_origem) : ''}</li>`\n  + `<li><b>Solicitante TiFlux:</b> ${esc(s.requestor_nome || '')} (#${s.requestor_id}), via ${esc(s.requestor_origem)}</li>`\n  + (s.aviso ? `<li><b>⚠️ Aviso:</b> ${esc(s.aviso)}</li>` : '')\n  + `<li><b>Data/hora:</b> ${quando} (America/Sao_Paulo)</li>`\n  + (() => { const e = $('Escolher IDs').first().json; return `<li><b>Mesa:</b> ${esc(e.desk_name)} (#${e.desk_id}) | <b>Catálogo:</b> ${esc(e.catalogo_nome)} (#${e.services_catalogs_item_id}) | <b>Prioridade:</b> ${esc(e.prioridade_nome)} (#${e.priority_id})${e.ids_auto ? '<br><i>' + esc(e.ids_auto) + '</i>' : ''}</li>`; })()\n  + `<li><b>Origem:</b> Cliente MCP → n8n → TIFLUX CRIAR TICKET</li>`\n  + `<li><b>Execução n8n:</b> #${$execution.id}</li>`\n  + `<li><b>Cota do analista (1h):</b> ${v.cota_hora}</li>`\n  + `<li><b>Tentativas na criação:</b> ${c.tentativas}</li></ul>`;\nif (v.internal_communication) html += `<hr><p><b>Comunicação do analista:</b></p><p>${esc(v.internal_communication).replace(/\\n/g, '<br>')}</p>`;\nreturn [{ json: { numero: c.numero, ic_html: html } }];"
+      },
+      "name": "Montar comunicação",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5328,
+        400
+      ],
+      "id": "1c32566c-c20b-4c30-89d4-e2ce5ffea8f8"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// LIMITADOR DE TAXA — o token da API TiFlux é compartilhado com outros consumidores.\n// Este fluxo se limita a uma fatia do limite e respeita os headers\n// ratelimit-remaining/ratelimit-reset da última resposta.\n// =====================================================================\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\n\nlet espera = 0;\n// 1) orçamento próprio: no máx. N requisições na janela deslizante de 60s\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\n// 2) espaçamento mínimo entre chamadas (evita rajada)\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\n// 3) a API avisou que está quase no limite: espera o reset da janela dela\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\n\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota comunicação",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5552,
+        400
+      ],
+      "id": "e333ca3a-e8ca-40d0-a2c5-f1f33fca9cdf"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.tiflux.com/api/v2/tickets/{{ $('Montar comunicação').first().json.numero }}/internal_communications",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $('Montar comunicação').first().json.ic_html }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "name": "Criar comunicação interna",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5776,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "1ff5590f-e890-4e6a-81a2-e5febef769a0",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// AVALIAR COMUNICAÇÃO INTERNA — re-tenta 429 e 5xx. Falha final NÃO derruba o fluxo:\n// o ticket já existe, então devolve o erro para reenvio manual.\nconst r = $input.first().json;\nconst h = r.headers || {};\nconst sd = $getWorkflowStaticData('global');\n// atualiza o estado do rate limit com o que a API informou\nconst rem = Number(h['ratelimit-remaining']);\nconst reset = Date.parse(h['ratelimit-reset']);\nif (!isNaN(rem)) sd.rl_remaining = rem;\nif (!isNaN(reset)) sd.rl_reset_at = reset;\n\nconst MAX_TENTATIVAS = 4;\nconst tentativa = $runIndex + 1; // cada volta do loop incrementa o runIndex deste nó\nconst ok = [200, 201].includes(r.statusCode);\nconst calcEspera = () => {\n  if (h['retry-after']) return Number(h['retry-after']);\n  if (!isNaN(reset)) return Math.ceil((reset - Date.now()) / 1000) + 1;\n  return 5 * 2 ** (tentativa - 1); // backoff exponencial: 5, 10, 20s\n};\nif (ok) return [{ json: { retry: false, ic_status: 'ok', tentativas: tentativa } }];\nif ((r.statusCode === 429 || r.statusCode >= 500) && tentativa < MAX_TENTATIVAS)\n  return [{ json: { retry: true, wait_s: Math.min(Math.max(calcEspera(), 2), 90), tentativa } }];\nreturn [{ json: { retry: false, ic_status: `falhou ${r.statusCode}: ${JSON.stringify(r.body || {}).slice(0, 300)}`, tentativas: tentativa } }];"
+      },
+      "name": "Avaliar comunicação",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6000,
+        400
+      ],
+      "id": "19bd5451-c9b9-4c21-a25e-027a4d3f6a22"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.retry }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Retry comunicação?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6224,
+        400
+      ],
+      "id": "31c78b47-e2cc-4d68-aa0c-dd79654e6777"
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.wait_s }}",
+        "unit": "seconds"
+      },
+      "name": "Esperar rate limit comunicação",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        6448,
+        592
+      ],
+      "webhookId": "9f33a622-8f6a-5506-b554-ae18ee2be5b2",
+      "id": "1d0c90d3-bd78-4f9a-a0c0-66bf45e90b5c"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "status",
+              "value": "criado",
+              "type": "string",
+              "id": "99134655-fae0-482d-a87d-9116c2d6d22b"
+            },
+            {
+              "name": "numero",
+              "value": "={{ $('Avaliar criação').last().json.numero }}",
+              "type": "string",
+              "id": "b94d7f01-1839-438d-a9c1-4394324bb12b"
+            },
+            {
+              "name": "link",
+              "value": "=https://helpdesk.example.com/v/tickets/{{ $('Avaliar criação').last().json.numero }}/basic_info",
+              "type": "string",
+              "id": "2d267a6b-7944-4812-ae3d-37d059998dae"
+            },
+            {
+              "id": "410bc92e-4793-4f67-a585-987f7a697d52",
+              "name": "cliente",
+              "value": "={{ $('Validar e cotas').first().json.cliente_nome }}",
+              "type": "string"
+            },
+            {
+              "name": "comunicacao_interna",
+              "value": "={{ $json.ic_status }}",
+              "type": "string",
+              "id": "34b43aac-5388-4b5b-a6db-0168d9450d69"
+            },
+            {
+              "name": "solicitante",
+              "value": "={{ $('Escolher solicitante').isExecuted ? ($('Escolher solicitante').first().json.requestor_nome + ' #' + $('Escolher solicitante').first().json.requestor_id + ($('Escolher solicitante').first().json.aviso ? ' | AVISO: ' + $('Escolher solicitante').first().json.aviso : '')) : ($('Validar e cotas').first().json.requestor_nome + ' #' + $('Validar e cotas').first().json.requestor_id + ' (cache)') }}",
+              "type": "string",
+              "id": "5abb8f95-e253-43b4-b020-9afc81523eae"
+            },
+            {
+              "name": "mesa",
+              "value": "={{ $('Escolher IDs').first().json.desk_name }}",
+              "type": "string",
+              "id": "9eb5bc30-6f8e-4773-9400-99981791fe03"
+            },
+            {
+              "name": "catalogo",
+              "value": "={{ $('Escolher IDs').first().json.catalogo_nome }}",
+              "type": "string",
+              "id": "2f95dcd9-cc99-44c2-ae7c-a49ed4851e8f"
+            },
+            {
+              "name": "prioridade",
+              "value": "={{ $('Escolher IDs').first().json.prioridade_nome }}",
+              "type": "string",
+              "id": "d4cc2aff-ac7b-433b-8847-d48dfffb6676"
+            },
+            {
+              "name": "ids_ajustados",
+              "value": "={{ $('Escolher IDs').first().json.ids_auto }}",
+              "type": "string",
+              "id": "e48b9747-39ec-43b0-991b-64c7f4b6b361"
+            },
+            {
+              "id": "e801ebc9-c479-492e-b8df-0a0dbbc66a6a",
+              "name": "avisos",
+              "value": "={{ $('Validar e cotas').first().json.avisos_resolucao }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Resposta final",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        6448,
+        400
+      ],
+      "id": "b4c1dd9a-27ba-4994-ba44-0cc5c29085e0"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Validar e cotas').first().json.precisa_resolver }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Precisa resolver solicitante?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3536,
+        400
+      ],
+      "id": "dea35569-fed6-43fc-9e86-65ea90ddf599"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// LIMITADOR DE TAXA — o token da API TiFlux é compartilhado com outros consumidores.\n// Este fluxo se limita a uma fatia do limite e respeita os headers\n// ratelimit-remaining/ratelimit-reset da última resposta.\n// =====================================================================\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\n\nlet espera = 0;\n// 1) orçamento próprio: no máx. N requisições na janela deslizante de 60s\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\n// 2) espaçamento mínimo entre chamadas (evita rajada)\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\n// 3) a API avisou que está quase no limite: espera o reset da janela dela\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\n\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now());\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota solicitante",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3760,
+        592
+      ],
+      "id": "5125bc79-2d79-417b-8768-22c7d0497524"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.tiflux.com/api/v2/clients/{{ $('Validar e cotas').first().json.client_id }}/requestors",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "200"
+            },
+            {
+              "name": "offset",
+              "value": "1"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Buscar solicitantes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3984,
+        592
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "id": "b76f5884-5d3b-4ed8-b36b-ed9d9bf2389e",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// ESCOLHER SOLICITANTE — o solicitante precisa ser DO CLIENTE do ticket.\n// 1) e-mail de quem pediu (analista) entre os solicitantes do cliente;\n// 2) requestor_id informado pela IA, se for desse cliente;\n// 3) cliente interno: fallback 5001 (analista padrão) com aviso;\n// 4) outro cliente: NÃO chuta (um contato aleatório do cliente receberia os e-mails do ticket).\n//    Devolve à IA a lista de solicitantes para ela perguntar ao usuário QUEM pediu.\n// =====================================================================\nconst CFG = { padrao_id: 5001, cliente_interno: 9001, max_lista: 30 };\nconst v = $('Validar e cotas').first().json;\nconst r = $input.first().json;\nconst h = r.headers || {};\nconst sd = $getWorkflowStaticData('global');\nconst rem = Number(h['ratelimit-remaining']); const reset = Date.parse(h['ratelimit-reset']);\nif (!isNaN(rem)) sd.rl_remaining = rem;\nif (!isNaN(reset)) sd.rl_reset_at = reset;\nconst cliNome = v.cliente_nome || `cliente ${v.client_id}`;\n// Falha aqui não cria nada: libera a trava de título e devolve a cota desta tentativa\nconst falhar = msg => {\n  if (sd.locks && v.lock_key) delete sd.locks[v.lock_key];\n  if (Array.isArray(sd.hist)) sd.hist = sd.hist.filter(e => !(e.ts === v.hist_ts && e.by === v.requested_by));\n  throw new Error(msg);\n};\n\nconst b = r.body;\nconst lista = Array.isArray(b) ? b : (b && (b.data || b.requestors || b.items)) || [];\nconst email = v.requested_by;\nconst ehInterno = Number(v.client_id) === CFG.cliente_interno;\nconst achado = lista.find(x => String(x.email || '').trim().toLowerCase() === email);\nconst informado = lista.find(x => Number(x.id) === Number(v.requestor_informado));\nconst opcoes = () => lista\n  .filter(x => x.can_open_ticket !== false)\n  .slice(0, CFG.max_lista)\n  .map(x => `${x.id}=${String(x.name || '').trim()}`).join('; ');\n\nlet id, nome = '', origem, aviso = '';\nif (r.statusCode !== 200) {\n  if (!ehInterno) falhar(`Não consegui ler os solicitantes do cliente ${cliNome} (HTTP ${r.statusCode}). Nada foi criado. Tente de novo em 1 minuto; se repetir, confira o cliente pelo nome.`);\n  id = v.requestor_informado || CFG.padrao_id; origem = 'fallback';\n  aviso = `Busca de solicitantes falhou (HTTP ${r.statusCode}); usado o solicitante ${id}.`;\n} else if (achado) {\n  if (achado.can_open_ticket === false) aviso = `Solicitante ${achado.name} (#${achado.id}) está com can_open_ticket=false no TiFlux (só afeta o portal).`;\n  id = achado.id; nome = achado.name || ''; origem = 'busca por e-mail';\n  sd.req_cache = sd.req_cache || {};\n  sd.req_cache[`${v.client_id}|${email}`] = { id, nome, ts: Date.now() };\n} else if (informado) {\n  id = informado.id; nome = informado.name || ''; origem = 'informado pelo usuário';\n} else if (ehInterno) {\n  id = v.requestor_informado || CFG.padrao_id; origem = 'fallback';\n  aviso = `Nenhum solicitante com e-mail ${email} no cliente ${cliNome}; usado o solicitante padrão #${id}. Cadastre o analista em Clientes > Solicitantes.`;\n} else if (!lista.length) {\n  falhar(`O cliente ${cliNome} não tem solicitantes cadastrados no TiFlux. Cadastre em Clientes > Solicitantes e tente de novo. Nada foi criado.`);\n} else {\n  falhar(`SOLICITANTE NECESSARIO: pergunte ao usuário QUEM do cliente pediu, mostrando só os NOMES, e repita com o requestor_id da pessoa escolhida. Nada foi criado. Solicitantes do cliente ${cliNome}${lista.length > CFG.max_lista ? ' (primeiros ' + CFG.max_lista + ' de ' + lista.length + ')' : ''}: ${opcoes()}`);\n}\nreturn [{ json: { requestor_id: id, requestor_nome: nome, requestor_origem: origem, aviso } }];\n"
+      },
+      "name": "Escolher solicitante",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4208,
+        592
+      ],
+      "id": "ebffe7d1-6ffd-4c2c-8e95-a5a12cb8730e"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PREPARAR MESA: catálogo e prioridades da mesa ficam em cache por 6h para poupar\n// o rate limit da API. Sem cache, busca na API.\nconst v = $('Validar e cotas').first().json; // a entrada deste nó é a saída vazia do \"Checar duplicata\"\nconst sd = $getWorkflowStaticData('global');\nsd.desk_cache = sd.desk_cache || {};\nconst c = sd.desk_cache[v.desk_id];\nconst cache_ok = !!(c && Date.now() - c.ts < 6 * 3600e3 && c.cats && c.cats.length);\nreturn [{ json: { ...v, cache_ok } }];"
+      },
+      "name": "Preparar mesa",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2192,
+        400
+      ],
+      "id": "a8c3e31c-8d0b-44c2-95b7-2babdcc13b6a"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.cache_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Catálogo em cache?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2416,
+        400
+      ],
+      "id": "19262239-4aaf-4a5a-ac44-3122163d2352"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// LIMITADOR DE TAXA — o token da API TiFlux é compartilhado com outros consumidores.\n// Este fluxo se limita a uma fatia do limite e respeita os headers\n// ratelimit-remaining/ratelimit-reset da última resposta.\n// =====================================================================\nconst CFG = { orcamento_por_min: 20, intervalo_min_ms: 1500, reserva_minima: 3, espera_max_ms: 65000 };\nconst sd = $getWorkflowStaticData('global');\nconst agora = Date.now();\nsd.req = (sd.req || []).filter(t => agora - t < 60000);\n\nlet espera = 0;\n// 1) orçamento próprio: no máx. N requisições na janela deslizante de 60s\nif (sd.req.length >= CFG.orcamento_por_min) espera = 60000 - (agora - sd.req[0]) + 250;\n// 2) espaçamento mínimo entre chamadas (evita rajada)\nconst ultima = sd.req[sd.req.length - 1];\nif (ultima) espera = Math.max(espera, CFG.intervalo_min_ms - (agora - ultima));\n// 3) a API avisou que está quase no limite: espera o reset da janela dela\nif (typeof sd.rl_remaining === 'number' && sd.rl_remaining <= CFG.reserva_minima && sd.rl_reset_at > agora)\n  espera = Math.max(espera, sd.rl_reset_at - agora + 250);\n\nespera = Math.min(Math.max(espera, 0), CFG.espera_max_ms);\nif (espera > 0) await new Promise(r => setTimeout(r, espera));\nsd.req.push(Date.now(), Date.now()); // 2 chamadas: prioridades + catálogo\nreturn [{ json: { ...$input.first().json, limiter_wait_ms: espera } }];"
+      },
+      "name": "Cota catálogo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        592
+      ],
+      "id": "71dfacfe-a100-474b-883e-0fe3580d4f10"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.tiflux.com/api/v2/desks/{{ $('Preparar mesa').first().json.desk_id }}/priorities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Buscar prioridades da mesa",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2864,
+        592
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "id": "ff88c492-100b-4802-a02c-7db41e0489de",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.tiflux.com/api/v2/desks/{{ $('Preparar mesa').first().json.desk_id }}/services-catalogs-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "200"
+            },
+            {
+              "name": "offset",
+              "value": "1"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Buscar catálogo da mesa",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3088,
+        592
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "id": "0c914f10-f625-484a-a788-715e0bd0e720",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "TiFlux API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// ESCOLHER IDs — mesa já resolvida em \"Resolver mesa e cliente\". Catálogo e prioridade\n// são POR MESA: se vierem ausentes ou de outra mesa, o fluxo escolhe sozinho\n// pelo título/descrição e registra o que escolheu na resposta e na comunicação interna.\n// Fonte: API TiFlux (GET /desks/{id}/priorities e /services-catalogs-items), cache 6h.\n// =====================================================================\nconst MESAS = {\n  1001: 'SUPORTE', 1002: 'INFRAESTRUTURA', 1003: 'REDES', 1004: 'APLICACOES',\n  1005: 'BACKUP', 1006: 'ADMINISTRATIVO', 1007: 'DESENVOLVIMENTO', 1008: 'DIVERSOS',\n};\n// Padrão da mesa DESENVOLVIMENTO: usado só quando o título não aponta nenhum item.\nconst DEV = 1007;\nconst PADRAO_DEV = { prioridade: 7001, catalogo: 8001 }; // baixa / item padrão\n\nconst v = $('Preparar mesa').first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.desk_cache = sd.desk_cache || {};\n// Falha aqui não cria nada: libera a trava de título e devolve a cota desta tentativa\nconst falhar = msg => {\n  if (sd.locks && v.lock_key) delete sd.locks[v.lock_key];\n  if (Array.isArray(sd.hist)) sd.hist = sd.hist.filter(e => !(e.ts === v.hist_ts && e.by === v.requested_by));\n  throw new Error(msg);\n};\nconst lista = b => Array.isArray(b) ? b : (b && (b.data || b.items)) || [];\nconst norm = s => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase();\n\n// ---- 1) catálogo e prioridades da mesa (cache ou API) ----\nlet cache = sd.desk_cache[v.desk_id];\nif (!v.cache_ok) {\n  const resp = { prioridades: $('Buscar prioridades da mesa').first().json, 'catálogo': $('Buscar catálogo da mesa').first().json };\n  for (const [nome, r] of Object.entries(resp)) {\n    const h = r.headers || {};\n    const rem = Number(h['ratelimit-remaining']); const reset = Date.parse(h['ratelimit-reset']);\n    if (!isNaN(rem)) sd.rl_remaining = rem;\n    if (!isNaN(reset)) sd.rl_reset_at = reset;\n    if (r.statusCode !== 200)\n      falhar(`Não consegui ler ${nome} da mesa ${v.desk_id} (HTTP ${r.statusCode}: ${JSON.stringify(r.body || {}).slice(0, 200)}). Nada foi criado. Repita com mesa_nome de uma destas mesas (não peça ID ao usuário): ${Object.values(MESAS).join('; ')}`);\n  }\n  cache = {\n    ts: Date.now(),\n    prios: lista(resp.prioridades.body).map(x => ({ id: Number(x.id), nome: String(x.name || '').trim() })),\n    cats: lista(resp['catálogo'].body).map(x => ({ id: Number(x.id), nome: String(x.name || '').trim(), area: String((x.area && x.area.name) || '').trim() })),\n  };\n  sd.desk_cache[v.desk_id] = cache;\n}\nconst mesa = MESAS[v.desk_id] || `MESA ${v.desk_id}`;\nif (!cache.cats.length) falhar(`A mesa ${mesa} (${v.desk_id}) não tem itens de catálogo e não aceita ticket por este fluxo. Nada foi criado. Pergunte ao usuário outra mesa e repita com mesa_nome.`);\nif (!cache.prios.length) falhar(`A mesa ${mesa} (${v.desk_id}) não tem prioridades cadastradas.`);\n\nconst ajustes = [];\nif (v.mesa_origem) ajustes.push(`mesa ${mesa} ${v.mesa_origem}`);\nif (v.cliente_origem) ajustes.push(`cliente ${v.cliente_nome} ${v.cliente_origem}`);\nif (v.avisos_resolucao) ajustes.push(`aviso: ${v.avisos_resolucao}`);\nconst tipoArea = a => norm(a).startsWith('incidente') ? 'incidente' : norm(a).startsWith('requisic') ? 'requisic' : '';\n\n// ---- 2) catálogo: mantém o informado se for da mesa; senão escolhe pelo texto ----\nconst catInf = Number(v.services_catalogs_item_id) || 0;\nconst priInf = Number(v.priority_id) || 0;\nconst ehDev = Number(v.desk_id) === DEV;\nlet cat = catInf ? cache.cats.find(x => x.id === catInf) : null;\nif (!cat) {\n  const titulo = norm(v.title);\n  const corpo = norm(String(v.description || '').replace(/<[^>]+>/g, ' ')).slice(0, 2000);\n  // Falha/erro → Incidente; o resto é pedido → Requisição\n  const INCIDENTE = /(erro|falha|problema|parou|parado|nao (abre|liga|funciona|imprime|conecta|inicia)|lent|trav|quebr|caiu|sem (acesso|internet|som|rede|imagem)|corromp|virus|tela azul|reinicia sozinh)/;\n  const tipo = INCIDENTE.test(titulo) ? 'incidente' : 'requisic';\n  const STOP = new Set(['para', 'pelo', 'pela', 'como', 'mais', 'favor', 'ticket', 'preciso', 'precisa', 'fazer', 'sobre', 'entre', 'quando', 'apos', 'esta', 'estao', 'esse', 'essa', 'isso', 'cliente', 'maquina', 'computador', 'notebook', 'muito', 'teste']);\n  const toks = s => s.split(/[^a-z0-9]+/).filter(t => t.length >= 4 && !STOP.has(t));\n  const raiz = t => t.slice(0, 4); // \"configurar\" ~ \"configuracao\", \"lento\" ~ \"lentidao\", \"mapear\" ~ \"mapeamento\"\n  const tTit = toks(titulo).map(raiz), tCorpo = toks(corpo).map(raiz);\n  const pontua = it => {\n    const ti = new Set(toks(norm(it.nome)).map(raiz));\n    let s = 0;\n    for (const t of new Set(tTit)) if (ti.has(t)) s += 3;\n    for (const t of new Set(tCorpo)) if (ti.has(t)) s += 1;\n    if (tipoArea(it.area) === tipo) s += 1;\n    return s;\n  };\n  const rank = cache.cats.map(it => ({ it, s: pontua(it) })).sort((a, b) => b.s - a.s);\n  const doTipo = cache.cats.filter(it => tipoArea(it.area) === tipo);\n  const padraoDev = ehDev ? cache.cats.find(x => x.id === PADRAO_DEV.catalogo) : null;\n  let como;\n  if (rank[0].s >= 3) { cat = rank[0].it; como = 'pelo título'; }\n  else if (padraoDev) { cat = padraoDev; como = 'padrão da mesa (título sem pista)'; }\n  else {\n    cat = doTipo.find(it => /divers/.test(norm(it.nome))) || cache.cats.find(it => /divers/.test(norm(it.nome))) || doTipo[0] || cache.cats[0];\n    como = 'genérico (título sem pista)';\n  }\n  ajustes.push(catInf ? `catálogo ${catInf} não é da mesa ${mesa}; usado ${cat.nome} ${como}` : `catálogo ${cat.nome} ${como}`);\n}\n\n// ---- 3) prioridade: mantém a informada se for da mesa; senão padrão da DESENVOLVIMENTO ou \"<tipo do catálogo> | Normal\" ----\nlet pri = priInf ? cache.prios.find(x => x.id === priInf) : null;\nif (!pri) {\n  const padraoDevPri = ehDev ? cache.prios.find(x => x.id === PADRAO_DEV.prioridade) : null;\n  let como;\n  if (padraoDevPri) { pri = padraoDevPri; como = 'padrão da mesa'; }\n  else {\n    const tipoCat = tipoArea(cat.area);\n    const doTipo = tipoCat ? cache.prios.filter(x => norm(x.nome).includes(tipoCat)) : [];\n    const pool = doTipo.length ? doTipo : cache.prios;\n    pri = pool.find(x => /normal|medi/.test(norm(x.nome))) || pool.find(x => /baixa|low/.test(norm(x.nome))) || pool[0];\n    como = 'pelo tipo do catálogo';\n  }\n  ajustes.push(priInf ? `prioridade ${priInf} não é da mesa ${mesa}; usada ${pri.nome} (${como})` : `prioridade ${pri.nome} ${como}`);\n}\n\nreturn [{ json: {\n  ...v,\n  desk_name: mesa,\n  services_catalogs_item_id: cat.id,\n  catalogo_nome: `${cat.area ? cat.area + ' / ' : ''}${cat.nome}`,\n  priority_id: pri.id,\n  prioridade_nome: pri.nome,\n  ids_auto: ajustes.join(' | '),\n} }];\n"
+      },
+      "name": "Escolher IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3312,
+        400
+      ],
+      "id": "1e92e7c5-8698-452d-a666-19cbede23111"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// PREPARAR ENTRADA — a IA manda NOMES (mesa_nome, cliente_nome) ou nada.\n// Aqui só normaliza e monta os termos da busca de cliente no banco.\n// =====================================================================\nconst i = $input.first().json;\nconst norm = s => String(s ?? '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/\\s+/g, ' ').trim();\nconst cliente_nome = String(i.cliente_nome ?? '').trim();\n// %, _ e \\ são curingas no LIKE do \"Buscar cliente\": viram espaço\nconst termo = norm(cliente_nome).replace(/[%_\\\\]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst digitos = cliente_nome.replace(/\\D/g, '');\nreturn [{ json: {\n  ...i,\n  mesa_nome: String(i.mesa_nome ?? '').trim(),\n  cliente_nome,\n  busca_termo: termo.length >= 3 ? termo : '',\n  busca_cnpj: digitos.length >= 8 ? digitos : '',\n  busca_id: Number(i.client_id) ? String(Number(i.client_id)) : '',\n} }];"
+      },
+      "name": "Preparar entrada",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        624,
+        400
+      ],
+      "id": "985db187-f3ef-48c2-bee7-6b96c22aadff"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT tiflux_client_id::text AS tiflux_client_id, cliente, nome_tiflux, razao_social, cnpj, ativo\nFROM gold.vw_tiflux_clientes\nWHERE ($1::text <> '~' AND translate(lower(concat_ws(' ', cliente, nome_tiflux, razao_social)), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc') LIKE '%' || $1::text || '%')\n   OR ($2::text <> '~' AND regexp_replace(coalesce(cnpj, ''), '[^0-9]', '', 'g') LIKE '%' || $2::text || '%')\n   OR ($3::text <> '~' AND tiflux_client_id::text = $3::text)\nORDER BY ativo DESC, cliente\nLIMIT 20",
+        "options": {
+          "queryReplacement": "={{ [$json.busca_termo || '~', $json.busca_cnpj || '~', $json.busca_id || '~'] }}"
+        }
+      },
+      "name": "Buscar cliente",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        848,
+        400
+      ],
+      "id": "036223b1-6a8b-4966-8098-ccf204eacafe",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// RESOLVER MESA E CLIENTE — nenhum ID é pedido ao usuário.\n// Mesa:    mesa_nome > desk_id válido > assunto (título/descrição) > DESENVOLVIMENTO\n// Cliente: cliente_nome (nome, trecho ou CNPJ) > client_id existente > EMPRESA DEMO\n// Erros voltam para a IA com NOMES, para ela perguntar pelo nome e repetir.\n// Roda ANTES de \"Validar e cotas\": erro aqui não consome cota nem trava título.\n// =====================================================================\nconst MESAS = {\n  1001: 'SUPORTE', 1002: 'INFRAESTRUTURA', 1003: 'REDES', 1004: 'APLICACOES',\n  1005: 'BACKUP', 1006: 'ADMINISTRATIVO', 1007: 'DESENVOLVIMENTO', 1008: 'DIVERSOS',\n};\nconst SEM_CATALOGO = new Set([1006]); // o fluxo recusa essa mesa (exemplo)\nconst MESA_PADRAO = 1007;\nconst INTERNO = { tiflux_client_id: '9001', cliente: 'EMPRESA DEMO', ativo: true };\n\nconst i = $('Preparar entrada').first().json;\nconst norm = s => String(s ?? '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[|]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst avisos = [];\n\n// ---------- MESA ----------\n// Apelidos do NOME da mesa (ordem importa: o termo mais específico vem primeiro).\nconst ALIAS_MESA = [\n  [1001, /suporte|help ?desk/],\n  [1002, /infra|servidor|server|estac/],\n  [1003, /rede|firewall|vpn|wi-?fi|switch/],\n  [1004, /aplicac|sistema|e-?mail|office|365/],\n  [1005, /backup|restaura|restore/],\n  [1006, /administ|financeiro|\\brh\\b/],\n  [1007, /desenv|\\bdev\\b|automa/],\n  [1008, /divers/],\n];\n// Pistas no ASSUNTO do ticket (título primeiro, depois título + descrição).\n// Mesas sem catálogo ficam de fora de propósito.\nconst REGRAS = [\n  [1005, /backup|restaura|restore/],\n  [1003, /firewall|\\bvpn\\b|wi-?fi|switch|rede/],\n  [1004, /e-?mail|outlook|sistema|aplicac/],\n  [1002, /servidor|\\bserver\\b|infra/],\n  [1007, /automac|automati|\\bscript|desenvolv|\\bapi\\b/],\n  [1001, /suporte|ajuda|chamado/],\n  [1008, /divers/],\n];\nconst porNome = nome => {\n  const n = norm(nome);\n  if (!n) return null;\n  if (/^\\d+$/.test(n)) return MESAS[n] ? Number(n) : null;\n  for (const [id, nm] of Object.entries(MESAS)) if (norm(nm) === n) return Number(id);\n  for (const [id, re] of ALIAS_MESA) if (re.test(n)) return id;\n  if (n.length >= 4) for (const [id, nm] of Object.entries(MESAS)) { const m = norm(nm); if (m.includes(n) || n.includes(m)) return Number(id); }\n  return null;\n};\nconst peloAssunto = () => {\n  const t = norm(i.title);\n  const d = norm(String(i.description || '').replace(/<[^>]+>/g, ' ')).slice(0, 3000);\n  for (const txt of [t, `${t} ${d}`]) for (const [id, re] of REGRAS) if (re.test(txt)) return id;\n  return null;\n};\n\nlet desk_id = null, mesa_origem = '';\nif (i.mesa_nome) {\n  desk_id = porNome(i.mesa_nome);\n  if (desk_id) mesa_origem = `pelo nome informado (${i.mesa_nome})`;\n  else avisos.push(`mesa \"${i.mesa_nome}\" não reconhecida; escolhida pelo assunto`);\n}\nif (!desk_id && MESAS[Number(i.desk_id)]) { desk_id = Number(i.desk_id); mesa_origem = 'pelo desk_id informado'; }\nelse if (!desk_id && Number(i.desk_id)) avisos.push(`desk_id ${i.desk_id} não existe; mesa escolhida pelo assunto`);\nif (!desk_id) { desk_id = peloAssunto(); if (desk_id) mesa_origem = 'pelo assunto'; }\nif (!desk_id) { desk_id = MESA_PADRAO; mesa_origem = 'padrão (sem pista no assunto)'; }\nif (SEM_CATALOGO.has(desk_id))\n  throw new Error(`MESA SEM CATALOGO: a mesa ${MESAS[desk_id]} não tem catálogo no TiFlux e não aceita ticket por este fluxo. Nada foi criado. Pergunte ao usuário outra mesa (ex.: DIVERSOS, SUPORTE) e repita com mesa_nome. Não peça ID.`);\n\n// ---------- CLIENTE ----------\n// Só escolhe sozinho quando a correspondência é FORTE: nome igual, CNPJ completo ou raiz (8 dígitos),\n// ou o termo aparece como palavra inteira / início do nome de exibição (cliente, nome_tiflux).\n// Se bate só pela razão social, no meio de uma palavra ou num trecho do CNPJ, PERGUNTA\n// (CLIENTE A CONFIRMAR): o solicitante do cliente errado receberia os e-mails do ticket.\nconst rows = $('Buscar cliente').all().map(x => x.json).filter(r => r && r.tiflux_client_id);\nconst nomeCli = r => r.cliente || r.nome_tiflux || r.razao_social || `cliente ${r.tiflux_client_id}`;\nconst nomesDe = r => [r.cliente, r.nome_tiflux, r.razao_social].filter(Boolean);\nconst exibicao = r => [r.cliente, r.nome_tiflux].filter(Boolean);\nconst so = s => String(s || '').replace(/\\D/g, '');\nconst w = s => ` ${norm(s).replace(/[^a-z0-9]+/g, ' ').trim()} `; // palavras separadas por 1 espaço, com borda\nconst opcoes = l => l.slice(0, 15).map(r => `${nomeCli(r)}${r.ativo === false ? ' (inativo)' : ''}`).join('; ');\n\nlet cli = null, cliente_origem = '';\nif (i.cliente_nome) {\n  const termo = i.busca_termo, cnpj = i.busca_cnpj, wt = w(termo);\n  if (['empresa', 'empresa demo'].includes(norm(i.cliente_nome))) { cli = INTERNO; cliente_origem = 'pelo nome'; }\n  else {\n    const bateNome = r => !!termo && norm(nomesDe(r).join(' ')).includes(termo);\n    const bateCnpj = r => !!cnpj && so(r.cnpj).includes(cnpj);\n    const exato = r => (!!termo && nomesDe(r).some(n => w(n) === wt)) || (cnpj.length === 14 && so(r.cnpj) === cnpj);\n    const forte = r => (!!termo && exibicao(r).some(n => w(n).includes(wt) || w(n).startsWith(wt.trimEnd())))\n      || (cnpj.length >= 8 && so(r.cnpj).startsWith(cnpj));\n    const cand = rows.filter(r => bateNome(r) || bateCnpj(r));\n    const ativos = cand.filter(r => r.ativo !== false);\n    const pool = ativos.length ? ativos : cand;\n    const exatos = cand.filter(exato);\n    const origem = r => (bateCnpj(r) && !bateNome(r)) ? 'pelo CNPJ' : 'pelo nome';\n    if (!cand.length)\n      throw new Error(`CLIENTE NAO ENCONTRADO: nenhum cliente do TiFlux parecido com \"${i.cliente_nome}\". Nada foi criado. Peça ao usuário o nome (ou CNPJ) correto e repita com cliente_nome. Não peça ID.`);\n    if (exatos.length === 1) { cli = exatos[0]; cliente_origem = origem(cli); }\n    else if (pool.length === 1 && forte(pool[0])) { cli = pool[0]; cliente_origem = origem(cli); }\n    else if (pool.length === 1) {\n      const r = pool[0];\n      const como = (bateCnpj(r) && !bateNome(r)) ? `por um trecho do CNPJ (${r.cnpj})`\n        : !exibicao(r).some(n => norm(n).includes(termo)) ? `pela razão social (${r.razao_social})`\n        : 'por parte de uma palavra do nome';\n      throw new Error(`CLIENTE A CONFIRMAR: \"${i.cliente_nome}\" só corresponde a ${nomeCli(r)}${r.ativo === false ? ' (inativo)' : ''} ${como}. Nada foi criado. Pergunte ao usuário se é esse cliente; se for, repita com cliente_nome = \"${nomeCli(r)}\". Não peça ID.`);\n    }\n    else\n      throw new Error(`CLIENTE AMBIGUO: \"${i.cliente_nome}\" corresponde a ${pool.length} clientes. Nada foi criado. Mostre os nomes ao usuário, pergunte qual é e repita com cliente_nome igual ao nome escolhido. Não peça ID. Opções: ${opcoes(pool)}`);\n  }\n} else if (Number(i.client_id) && Number(i.client_id) !== Number(INTERNO.tiflux_client_id)) {\n  cli = rows.find(r => String(r.tiflux_client_id) === String(Number(i.client_id)));\n  if (!cli)\n    throw new Error(`CLIENTE NAO ENCONTRADO: client_id ${i.client_id} não existe no TiFlux. Nada foi criado. Repita com cliente_nome (nome ou CNPJ do cliente). Não peça ID ao usuário.`);\n  cliente_origem = 'pelo client_id informado';\n} else { cli = INTERNO; cliente_origem = Number(i.client_id) ? 'pelo client_id informado' : 'padrão (interno)'; }\nif (cli.ativo === false) avisos.push(`cliente ${nomeCli(cli)} está INATIVO no TiFlux`);\n\nreturn [{ json: {\n  ...i,\n  desk_id,\n  desk_name: MESAS[desk_id],\n  client_id: Number(cli.tiflux_client_id),\n  mesa_origem,\n  cliente_nome_resolvido: nomeCli(cli),\n  cliente_origem,\n  avisos_resolucao: avisos.join(' | '),\n} }];"
+      },
+      "name": "Resolver mesa e cliente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        400
+      ],
+      "id": "9c6487cc-d743-4540-aa8a-5710348c5487"
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Preparar entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar e cotas": {
+      "main": [
+        [
+          {
+            "node": "Bloqueado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bloqueado?": {
+      "main": [
+        [
+          {
+            "node": "Resposta bloqueio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Checar duplicata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checar duplicata": {
+      "main": [
+        [
+          {
+            "node": "Duplicado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicado?": {
+      "main": [
+        [
+          {
+            "node": "Resposta duplicado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar mesa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota criar": {
+      "main": [
+        [
+          {
+            "node": "Criar ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Criar ticket": {
+      "main": [
+        [
+          {
+            "node": "Avaliar criação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avaliar criação": {
+      "main": [
+        [
+          {
+            "node": "Retry criação?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry criação?": {
+      "main": [
+        [
+          {
+            "node": "Esperar rate limit criar",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar comunicação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Esperar rate limit criar": {
+      "main": [
+        [
+          {
+            "node": "Cota criar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar comunicação": {
+      "main": [
+        [
+          {
+            "node": "Cota comunicação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota comunicação": {
+      "main": [
+        [
+          {
+            "node": "Criar comunicação interna",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Criar comunicação interna": {
+      "main": [
+        [
+          {
+            "node": "Avaliar comunicação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avaliar comunicação": {
+      "main": [
+        [
+          {
+            "node": "Retry comunicação?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry comunicação?": {
+      "main": [
+        [
+          {
+            "node": "Esperar rate limit comunicação",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resposta final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Esperar rate limit comunicação": {
+      "main": [
+        [
+          {
+            "node": "Cota comunicação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Precisa resolver solicitante?": {
+      "main": [
+        [
+          {
+            "node": "Cota solicitante",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cota criar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota solicitante": {
+      "main": [
+        [
+          {
+            "node": "Buscar solicitantes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar solicitantes": {
+      "main": [
+        [
+          {
+            "node": "Escolher solicitante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escolher solicitante": {
+      "main": [
+        [
+          {
+            "node": "Cota criar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar mesa": {
+      "main": [
+        [
+          {
+            "node": "Catálogo em cache?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Catálogo em cache?": {
+      "main": [
+        [
+          {
+            "node": "Escolher IDs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cota catálogo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cota catálogo": {
+      "main": [
+        [
+          {
+            "node": "Buscar prioridades da mesa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar prioridades da mesa": {
+      "main": [
+        [
+          {
+            "node": "Buscar catálogo da mesa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar catálogo da mesa": {
+      "main": [
+        [
+          {
+            "node": "Escolher IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escolher IDs": {
+      "main": [
+        [
+          {
+            "node": "Precisa resolver solicitante?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar entrada": {
+      "main": [
+        [
+          {
+            "node": "Buscar cliente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar cliente": {
+      "main": [
+        [
+          {
+            "node": "Resolver mesa e cliente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolver mesa e cliente": {
+      "main": [
+        [
+          {
+            "node": "Validar e cotas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}
